@@ -17,7 +17,7 @@ from discord.ext import commands
 
 from src.database.characters import (
     list_chars, char_count, active_name, get_active_slot,
-    create_char, switch_char, approve_rp,
+    create_char, switch_char,
     MAX_CHARS, MAX_NAME_LEN,
 )
 from src.database import db
@@ -117,8 +117,7 @@ class CharacterCog(commands.Cog):
         for slot in sorted(chars.keys()):
             ch = chars[slot]
             mark = "   ⭐ **aktivní**" if slot == active else ""
-            pending = " · čeká na schválení RP" if ch.get("rp_pending") else ""
-            lines.append(f"**{slot}.**  {ch.get('name', f'Postava {slot}')}{mark}{pending}")
+            lines.append(f"**{slot}.**  {ch.get('name', f'Postava {slot}')}{mark}")
         embed = discord.Embed(
             title="📜 Tvé postavy",
             description="\n".join(lines),
@@ -146,7 +145,7 @@ class CharacterCog(commands.Cog):
             return
 
         await interaction.response.defer(ephemeral=True)
-        slot = create_char(uid, jmeno, request_rp_approval=True)
+        slot = create_char(uid, jmeno)
         if slot is None:
             await interaction.followup.send(
                 "Nepodařilo se vytvořit postavu (plno).", ephemeral=True
@@ -157,8 +156,7 @@ class CharacterCog(commands.Cog):
         char = list_chars(uid)[slot]
         await send_tutorial_start(
             interaction, deferred=True,
-            notice=(f"Vytvořena postava **{discord.utils.escape_markdown(char['name'])}** (slot {slot})."
-                    + (" Vstup do RP musí schválit DM." if char.get("rp_pending") else "")),
+            notice=f"Vytvořena postava **{discord.utils.escape_markdown(char['name'])}** (slot {slot}).",
         )
         await self._rename_roster(interaction.user, jmeno)
 
@@ -199,18 +197,6 @@ class CharacterCog(commands.Cog):
         )
 
     # ──────────────────────────────────────────────────────────────────────────
-    @character.command(name="approve", description="[DM] Schval postavě vstup do RP.")
-    @admin_only()
-    async def approve_cmd(self, interaction: discord.Interaction, hrac: discord.Member, slot: int):
-        try:
-            approve_rp(hrac.id, slot)
-        except ValueError as exc:
-            await interaction.response.send_message(str(exc), ephemeral=True)
-            return
-        await interaction.response.send_message(
-            f"Postava ve slotu {slot} hráče {hrac.mention} může dokončit vstup do RP.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
     @character.command(name="archive", description="[DM] Archivuj postavu a uvolni její slot.")
     @admin_only()
     async def archive_cmd(self, interaction: discord.Interaction, hrac: discord.Member, slot: int,

@@ -2549,10 +2549,6 @@ class FinalEnterView(TutorialView):
             await interaction.response.send_message(
                 "Pro dokončení tutoriálu přepni na postavu, se kterou jsi ho začal/a.", ephemeral=True)
             return
-        if char.get("rp_pending"):
-            await interaction.response.send_message(
-                "Tahle postava zatím čeká na schválení vstupu do RP od DM.", ephemeral=True)
-            return
         if self._entering:
             await interaction.response.defer()
             return

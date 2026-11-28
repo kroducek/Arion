@@ -167,7 +167,7 @@ def _next_slot(chars: dict) -> str | None:
             return str(i)
     return None
 
-def create_char(uid, name: str, make_active: bool = True, *, request_rp_approval=False) -> str | None:
+def create_char(uid, name: str, make_active: bool = True) -> str | None:
     """
     Vytvoří novou postavu. Vrátí slot ('1'/'2') nebo None když je účet plný.
     Pokud make_active (nebo je to první postava), rovnou ji nastaví jako aktivní
@@ -188,8 +188,6 @@ def create_char(uid, name: str, make_active: bool = True, *, request_rp_approval
             "name": name.strip()[:MAX_NAME_LEN] or f"Postava {slot}",
             "created_at": int(time.time()),
         }
-        if request_rp_approval and chars:
-            char["rp_pending"] = True
         chars[slot] = char
         if make_active or len(chars) == 1:
             rec["active"] = slot
@@ -197,15 +195,6 @@ def create_char(uid, name: str, make_active: bool = True, *, request_rp_approval
     update_json(CHARACTERS, create)
     return slot
 
-
-def approve_rp(uid, slot):
-    def approve(data):
-        char = data.get(str(uid), {}).get("chars", {}).get(str(slot))
-        if char is None or not char.get("rp_pending"):
-            raise ValueError("Postava neexistuje nebo nečeká na schválení.")
-        del char["rp_pending"]
-
-    update_json(CHARACTERS, approve)
 
 def ensure_active(uid, name: str = None) -> str:
     """
