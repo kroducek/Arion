@@ -455,7 +455,7 @@ class InventoryPaginatorView(discord.ui.View):
 
 
 COLLECTIONS = {
-    "draci": {"color": 0xA83C29, "emoji": "🐉", "name": "Draci", "description": "Draci Aurionisu."},
+    "dragons": {"color": 0xA83C29, "emoji": "🐉", "name": "Draci", "description": "Draci Aurionisu."},
     "coven_of_death": {"color": 0x71368A, "emoji": "💀", "name": "Kult smrti", "description": "Slouží jejich paní Noxarath"},
     "friends": {"color": 0x2ECC71, "emoji": "🤝", "name": "Přátelé", "description": "Ti jenž potkáme na cestách"},
     "unworthy": {"color": 0x2C2F33, "emoji": "💀", "description": "Nevolaní — padlí a zapomenutí"},
@@ -467,6 +467,7 @@ COLLECTIONS = {
     "shadows":  {"color": 0x9B59B6, "emoji": "👤",  "description": "Stíny - Neunikneš stínům v tvém srdci"},
     "witches":  {"color": 0x9B59B6, "emoji": "♦️",  "description": "Hříšné čarodějky patřící pod Sedm smrtelných hříchů"},
     "angels":  {"color": 0x9B59B6, "emoji": "☀️",  "description": "Andělé věří, že můžou zničit veškeré zlo"},
+    "arion":  {"color": 0x9B59B6, "emoji": "🐱",  "description": "Všechny Arion na jednom místě"},
 }
 SEED_CARDS = [
     {"id": 1, "name": "Alice Aurelion", "description": "Mystická postava z Aurionisu s aurou tajemství.",    "image": "unworthy_alice_aurelion.png", "collection": "unworthy"},
@@ -505,9 +506,16 @@ SEED_CARDS = [
     {"id": 34, "name": "Saleriom", "description": "Bývalý meč kultu smrti, nyní chrání Alice Aurelion.", "image": "saleriom.png", "collection": "coven_of_death"},
     {"id": 35, "name": "Sidorovic", "description": "Nejvyčůranější obchodník a milovník jídla.", "image": "sidorovic.png", "collection": "friends"},
     {"id": 36, "name": "Talias", "description": "Duchovní vůdce Aurelionů a nynější král Kalexie.", "image": "talias.png", "collection": "queen"},
-
+    {"id": 37, "name": "Lovec vyvolených", "description": "Skrývá se pod maskou a loví ty jenž jsou slabší než on.", "image": "lovec_vyvolenych.png", "collection": "angels"},
+    {"id": 38, "name": "Vermarion", "description": "Drak jenž patří Alice Aurelion.", "image": "vermarion.png", "collection": "dragons"},
+    {"id": 39, "name": "Lauren", "description": "Bývalý královský mág. Nyní slouží Alice Aurelion.", "image": "lauren.png", "collection": "queen"},
+    {"id": 40, "name": "Seraphiel", "description": "Talentovaný vyvolený jenž prožil 24 dní.", "image": "seraphiel.png", "collection": "chosen"},
+    {"id": 41, "name": "Bojová Arion", "description": "Tahle Arion je velmi silnou vyvolenou.", "image": "arion_combat.png", "collection": "arion"},
+    {"id": 42, "name": "Magická Arion", "description": "Tahle Arion naprosto miluje magií a karty.", "image": "arion_magic.png", "collection": "arion"},
+    {"id": 43, "name": "Přátelská Arion", "description": "Arion vždy pomůže když je potřeba.", "image": "arion_friendly.png", "collection": "arion"},
+    {"id": 44, "name": "Úmělá Arion", "description": "O téhle Arion se říká, že byla sestrojena.", "image": "arion_glitch.png", "collection": "arion"},
+    {"id": 45, "name": "Dobrodružná Arion", "description": "Tahle Arion miluje výpravy!", "image": "arion_dnd.png", "collection": "arion"},
 ]
-
 # ---------------------------------------------------------------------------
 # Rankovací tabulky pro album
 # ---------------------------------------------------------------------------
