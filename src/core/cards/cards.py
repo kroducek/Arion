@@ -515,7 +515,7 @@ SEED_CARDS = [
     {"id": 43, "name": "Přátelská Arion", "description": "Arion vždy pomůže když je potřeba.", "image": "arion_friendly.png", "collection": "arion"},
     {"id": 44, "name": "Úmělá Arion", "description": "O téhle Arion se říká, že byla sestrojena.", "image": "arion_glitch.png", "collection": "arion"},
     {"id": 45, "name": "Dobrodružná Arion", "description": "Tahle Arion miluje výpravy!", "image": "arion_dnd.png", "collection": "arion"},
-    {"id": 23, "name":"Vall",       "description": "Vyvolený jenž si svou cestu kupředu vybojoval.", "image": "vall.png", "collection": "unworthy"},
+    {"id": 46, "name":"Vall",       "description": "Vyvolený jenž si svou cestu kupředu vybojoval.", "image": "vall.png", "collection": "unworthy"},
 ]
 # ---------------------------------------------------------------------------
 # Rankovací tabulky pro album
