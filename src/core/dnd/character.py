@@ -18,7 +18,7 @@ from discord.ext import commands
 from src.database.characters import (
     list_chars, char_count, active_name, get_active_slot,
     create_char, switch_char, approve_rp,
-    MAX_CHARS,
+    MAX_CHARS, MAX_NAME_LEN,
 )
 from src.database import db
 from src.database.deaths import ARCHIVE, archive_character, restore_character
@@ -129,8 +129,9 @@ class CharacterCog(commands.Cog):
 
     # ──────────────────────────────────────────────────────────────────────────
     @character.command(name="create", description="Vytvoří novou postavu a spustí tutoriál")
+    @app_commands.guild_only()
     @app_commands.describe(jmeno="Jméno nové postavy")
-    async def create_cmd(self, interaction: discord.Interaction, jmeno: str):
+    async def create_cmd(self, interaction: discord.Interaction, jmeno: app_commands.Range[str, 1, MAX_NAME_LEN]):
         uid = interaction.user.id
         if char_count(uid) >= MAX_CHARS:
             await interaction.response.send_message(
@@ -144,13 +145,21 @@ class CharacterCog(commands.Cog):
             await interaction.response.send_message("Zadej jméno postavy.", ephemeral=True)
             return
 
-        slot = create_char(uid, jmeno, request_rp_approval=True)  # nastaví nový slot jako aktivní → pkey teď míří na něj
+        await interaction.response.defer(ephemeral=True)
+        slot = create_char(uid, jmeno, request_rp_approval=True)
         if slot is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Nepodařilo se vytvořit postavu (plno).", ephemeral=True
             )
             return
 
+        from src.logic.onboard import send_tutorial_start
+        char = list_chars(uid)[slot]
+        await send_tutorial_start(
+            interaction, deferred=True,
+            notice=(f"Vytvořena postava **{discord.utils.escape_markdown(char['name'])}** (slot {slot})."
+                    + (" Vstup do RP musí schválit DM." if char.get("rp_pending") else "")),
+        )
         await self._rename_roster(interaction.user, jmeno)
 
         # achievement za druhou postavu (účtový — 2+ postavy na účtu)
@@ -160,22 +169,6 @@ class CharacterCog(commands.Cog):
                 interaction.user, interaction.channel, char_count(uid))
         except Exception:
             pass
-
-        # spusť onboarding pro nový slot (lazy import kvůli pořadí načítání cogů)
-        from src.logic.onboard import TutorialPartOneView
-        embed = discord.Embed(
-            title="✨ Nová postava",
-            description=(
-                f"Vytvořil/a sis novou postavu **{jmeno}** (slot {slot}).\n\n"
-                "Teď ji provedeš tutoriálem — dostane příběh, statistiky a startovní vybavení. "
-                "Tvoje původní postava zůstává v bezpečí, kdykoliv se k ní vrátíš přes "
-                "`/character switch`."
-            ),
-            color=0xFFD700,
-        )
-        await interaction.response.send_message(
-            embed=embed, view=TutorialPartOneView(uid), ephemeral=True
-        )
 
     # ──────────────────────────────────────────────────────────────────────────
     @character.command(name="switch", description="Přepne aktivní postavu")

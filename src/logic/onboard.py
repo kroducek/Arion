@@ -45,14 +45,6 @@ def _resolve_image(fname):
         pass
     return None, None
 
-def _img(fname):
-    """discord.File z src/assets/onboard (nebo None, když soubor chybí)."""
-    path, att = _resolve_image(fname)
-    if path is None:
-        logger.warning("[onboard] chybí obrázek: %s (hledáno v %s)", fname, IMAGES_DIR)
-        return None
-    return discord.File(path, filename=att)
-
 def _attach(embed, fname):
     """Nastaví obrázek embedu z lokálního souboru a vrátí discord.File (nebo None)."""
     path, att = _resolve_image(fname)
@@ -97,15 +89,17 @@ async def _edit_tutorial_art(interaction, *, embed, image_name, view):
 
 
 from src.utils.json_utils import load_json, save_json, update_json
-from src.database.characters import pkey, ensure_active, get_active_slot, get_char, character_id
+from src.database.characters import pkey, ensure_active, get_active_slot, get_char, character_id, use_slot
+from src.database import db
+from src.utils.paths import PLAYER_PERKS, SILVER
 
 # ── Konfigurace ───────────────────────────────────────────────────────────────
 
 ROLE_DOBRODRUH_F3_ID = 1476056192643104768
 from src.utils.paths import PROFILES as DATA_FILE, ECONOMY as ECONOMY_FILE, TUTORIAL_MSG as TUTORIAL_MSG_FILE
 from src.database.profiles import load_items
-from src.logic.economy import get_balance, set_balance, COIN_SILVER
-from src.utils.admin_gate import admin_only
+from src.logic.economy import COIN_SILVER
+from src.utils.admin_gate import admin_only, local_admin
 
 TUTORIAL_CHANNEL_ID = 1476045697496252607
 COIN                 = "<:goldcoin:1490171741237018795>"
@@ -214,11 +208,11 @@ def _perk_name(perk_id: str) -> str:
 
 def update_profile(user_id, **kwargs):
     user_id = pkey(user_id)
-    data    = load_json(DATA_FILE, default={})
-    data.setdefault(user_id, {"rank": "F3"})
-    for key, value in kwargs.items():
-        data[user_id][key] = value
-    save_json(DATA_FILE, data)
+    def change(data):
+        data.setdefault(user_id, {"rank": "F3"}).update(kwargs)
+
+    update_json(DATA_FILE, change)
+
 
 def add_gold(user_id: int, amount: int):
     uid  = pkey(user_id)
@@ -366,16 +360,18 @@ class TutorialPartOneView(TutorialView):
     async def listen(self, interaction: discord.Interaction, button: discord.ui.Button):
         # Ochrana — hráč s dokončeným profilem nemůže spustit tutorial znovu
         uid = pkey(interaction.user.id)
-        try:
-            data = load_json(DATA_FILE, default={})
-            if data.get(uid, {}).get("loadout_selected"):
-                return await interaction.response.send_message(
-                    "Už jsi tutorial dokončil/a! "
-                    "Pokud potřebuješ pomoc, napiš DM",
-                    ephemeral=True,
-                )
-        except Exception:
-            logger.exception('[onboard] potlačená chyba')
+        profile = load_json(DATA_FILE, default={}).get(uid, {})
+        if profile.get("tutorial_completed"):
+            return await interaction.response.send_message(
+                "Tahle postava už tutoriál dokončila.", ephemeral=True)
+        destination = profile.get("destination")
+        if profile.get("loadout_selected") and destination in DESTINATIONS:
+            portrait = profile.get("portrait_url")
+            if profile.get("tutorial_world_entered"):
+                await _show_arrival_intro(interaction, destination, portrait)
+            else:
+                await _show_arion_farewell(interaction, destination, portrait)
+            return
 
         embed = discord.Embed(
             title="🌌 Aurionis: Act II",
@@ -625,7 +621,7 @@ def _wait_for_tutorial_roll(interaction, *, check, outcome, poster, optional=Fal
         if _pending_tutorial_rolls.get(uid) is pending:
             _pending_tutorial_rolls.pop(uid, None)
 
-    asyncio.get_running_loop().call_later(14 * 60, expire)
+    asyncio.get_running_loop().call_later(30 * 60, expire)
 
 
 async def route_tutorial_roll(interaction, hod: str, attrs: list[str]) -> bool:
@@ -744,7 +740,10 @@ class GuildEntranceView(TutorialView):
 
     @discord.ui.button(label="Představit se", style=discord.ButtonStyle.primary, emoji="✍️")
     async def reply_arion(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(NameRegistrationModal(dest_key=self.dest_key))
+        char = get_char(interaction.user.id, get_active_slot(interaction.user.id))
+        await interaction.response.send_modal(
+            NameRegistrationModal(dest_key=self.dest_key, existing_name=(char or {}).get("name")),
+        )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -759,20 +758,20 @@ class NameRegistrationModal(TutorialModal, title="Jak se jmenuješ?"):
         max_length=32,
     )
 
-    def __init__(self, dest_key: str):
+    def __init__(self, dest_key: str, existing_name: str | None = None):
         super().__init__()
         self.dest_key = dest_key
+        if existing_name:
+            self.char_name.default = existing_name
 
     async def on_submit(self, interaction: discord.Interaction):
-        new_name = self.char_name.value
+        new_name = self.char_name.value.strip()
+        if not new_name:
+            await interaction.response.send_message("Zadej jméno postavy.", ephemeral=True)
+            return
         ensure_active(interaction.user.id, new_name)
         _tutorial_character.set(tutorial_identity(interaction.user.id))
         update_profile(interaction.user.id, name=new_name)
-        try:
-            await interaction.user.edit(nick=new_name)
-        except Exception:
-            logger.exception('[onboard] potlačená chyba')
-
         embed = discord.Embed(
             title="🐱  Hm..",
             description=(
@@ -794,6 +793,12 @@ class NameRegistrationModal(TutorialModal, title="Jak se jmenuješ?"):
             embed=embed,
             view=ArionLeapView(dest_key=self.dest_key, char_name=new_name),
         )
+        try:
+            await interaction.user.edit(nick=new_name)
+        except discord.Forbidden:
+            logger.info("[onboard] Discord přezdívka ponechána (oprávnění nebo hierarchie rolí).")
+        except discord.HTTPException:
+            logger.exception("[onboard] Discord přezdívku se nepodařilo změnit.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1053,6 +1058,7 @@ class MotivationView(TutorialView):
     @discord.ui.button(label="Odpovědět Arion", style=discord.ButtonStyle.primary, emoji="✍️")
     async def reply_motivation(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(
+            MotivationModal(dest_key=self.dest_key, portrait_url=self.portrait_url),
         )
 
 
@@ -1246,7 +1252,17 @@ class PortraitModal(TutorialModal, title="Portrét postavy"):
         self.dest_key = dest_key
 
     async def on_submit(self, interaction: discord.Interaction):
-        portrait_url = self.url.value
+        portrait_url = self.url.value.strip()
+        try:
+            parsed = urlsplit(portrait_url)
+            valid = parsed.scheme in {"http", "https"} and parsed.hostname and len(portrait_url) <= 2048
+        except ValueError:
+            valid = False
+        if not valid:
+            await interaction.response.send_message(
+                "Vlož platný odkaz na obrázek začínající na https:// nebo http://. "
+                "Portrét můžeš také přeskočit.", ephemeral=True)
+            return
         update_profile(interaction.user.id, portrait_url=portrait_url)
         await _show_motivation_prompt(interaction, dest_key=self.dest_key, portrait_url=portrait_url)
 
@@ -1377,18 +1393,29 @@ class GoldView(TutorialView):
         await interaction.response.defer()
 
         uid = pkey(interaction.user.id)
-        profile = load_json(DATA_FILE, default={})
-        if not profile.get(uid, {}).get("gold_received"):
-            add_gold(interaction.user.id, 100)
-            set_balance(interaction.user.id, get_balance(interaction.user.id, "silver") + 100, "silver")
-            update_profile(interaction.user.id, gold_received=True)
+        profile_doc, gold_doc, silver_doc = map(os.path.basename, (DATA_FILE, ECONOMY_FILE, SILVER))
+
+        def grant(docs):
+            profile = docs[profile_doc].setdefault(uid, {})
+            if profile.get("gold_received"):
+                return False
+            gold, silver = docs[gold_doc], docs[silver_doc]
+            owner_key = str(interaction.user.id)
+            gold[uid] = gold.get(uid, 0) + 100
+            silver[owner_key] = silver.get(owner_key, 0) + 100
+            profile["gold_received"] = True
+            return True
+
+        received = db.update_documents([profile_doc, gold_doc, silver_doc], grant)
+        reward_text = (f"**+100** {COIN}  ·  **+100** {COIN_SILVER} připsáno na tvé konto"
+                       if received else "Cechovní odměnu už máš u sebe.")
 
         dest = DESTINATIONS[self.dest_key]
         embed = discord.Embed(
             title="🪙 Cechovní odměna",
             description=(
                 "Zlaté uvnitř cinkají velmi přesvědčivě.\n\n"
-                f"**+100** {COIN}  \u00b7  **+100** {COIN_SILVER} připsáno na tvé konto\n\n"
+                f"{reward_text}\n\n"
                 "Arion ještě prohodí:\n\n"
                 "„Svět tam venku není moc přívětivý… "
                 "obzvlášť teď, za Turnaje. Dávej na sebe pozor.“\n\n"
@@ -1540,15 +1567,17 @@ class PerkSelectionView(TutorialView):
         self.loadout_id = loadout_id
         self.selected_perks = selected_perks
         self.max_perks = max_perks
+        self._load_perk_catalog()
+        self._build_perk_picker()
+        self._add_finish_button()
+
+    def _load_perk_catalog(self):
         try:
             from src.core.dnd.perks import load_perks
             self.perks = load_perks()
         except Exception:
             logger.exception("[onboard] Chyba při načtení perků")
             self.perks = {}
-
-        self._build_perk_picker()
-        self._add_finish_button()
 
     def get_embed(self) -> discord.Embed:
         loadout = LOADOUTS[self.loadout_id]
@@ -1666,6 +1695,7 @@ class PerkSelectionView(TutorialView):
     async def _reset_perks(self, interaction: discord.Interaction):
         """Reset perk selection."""
         self.selected_perks = []
+        self._load_perk_catalog()
         self.clear_items()
         self._build_perk_picker()
         self._add_finish_button()
@@ -1745,41 +1775,45 @@ async def _finalize_tutorial(
     additional_perks: list[str],
 ):
     """Přidělí hráči itemy, perky a pokračuje do závěru tutorialu."""
+    from src.core.dnd.perks import load_perks
+
+    user_id = pkey(interaction.user.id)
+    loadout = LOADOUTS.get(loadout_id)
+    if not loadout:
+        await interaction.response.send_message("Tahle sada už není dostupná.", ephemeral=True)
+        return
     try:
-        from src.core.dnd.perks import load_player_perks, save_player_perks
-
-        user_id = pkey(interaction.user.id)
-        loadout = LOADOUTS.get(loadout_id)
-        if not loadout:
+        perks = load_perks()
+        eligible = {
+            perk_id for perk_id, perk in perks.items()
+            if perk.get("group") == "Základní"
+            and (perk_id.endswith("_1") or perk_id == "magicke_citeni")
+            and perk_id != loadout["perk"]
+        }
+        if len(set(additional_perks)) != 4 or not set(additional_perks) <= eligible:
+            await interaction.response.send_message(
+                "Výběr perků se změnil. Klikni na Vybrat všechny znovu.", ephemeral=True)
             return
 
-        # Anti double-grant: pokud už loadout přidělen, nedávej znovu
-        if load_json(DATA_FILE, default={}).get(user_id, {}).get("loadout_selected"):
-            await _show_arion_farewell(interaction, dest_key, portrait_url)
-            return
+        profile_doc, perks_doc = map(os.path.basename, (DATA_FILE, PLAYER_PERKS))
 
-        # Přidej všechny perky (prvotní + dodatečné)
-        all_perks = [loadout["perk"]] + additional_perks
-        player_perks = load_player_perks()
-        player = player_perks.setdefault(user_id, {"perks": [], "cooldowns": {}, "progress": {}})
-        player["perks"] = all_perks
-        player.setdefault("cooldowns", {})
-        player.setdefault("progress", {})
-        save_player_perks(player_perks)
+        def grant(docs):
+            profile = docs[profile_doc].setdefault(user_id, {"rank": "F3"})
+            if profile.get("loadout_selected"):
+                return
+            player = docs[perks_doc].setdefault(user_id, {"perks": [], "cooldowns": {}, "progress": {}})
+            player["perks"] = list(dict.fromkeys([*player.get("perks", []), loadout["perk"], *additional_perks]))
+            for item_id, qty in loadout["items"]:
+                add_registered_item_to_profile(profile, item_id, qty)
+            profile.update(loadout_selected=loadout_id, perks_selected=len(additional_perks))
 
-        profiles = load_json(DATA_FILE, default={})
-        profile = profiles.setdefault(user_id, {"rank": "F3"})
-        for item_id, qty in loadout.get("items", []):
-            add_registered_item_to_profile(profile, item_id, qty)
-        save_json(DATA_FILE, profiles)
+        db.update_documents([profile_doc, perks_doc], grant)
+    except Exception:
+        logger.exception("[onboard] startovní výbavu se nepodařilo uložit")
+        await interaction.response.send_message(
+            "Startovní výbavu se nepodařilo uložit. Zkus znovu Potvrdit perky.", ephemeral=True)
+        return
 
-        # Zapiš do profilu, že je hotovo
-        update_profile(interaction.user.id, loadout_selected=loadout_id, perks_selected=len(additional_perks))
-
-    except Exception as e:
-        logger.exception(f"[onboard] Chyba při finalizaci tutoriálu: {e}")
-
-    # Rozloučení s Arion → plakát Poslední Aurelion → nástěnka
     await _show_arion_farewell(interaction, dest_key, portrait_url)
 
 
@@ -2500,6 +2534,7 @@ class FinalEnterView(TutorialView):
         self.slot         = slot
         self.character_id = character_id
         self.portrait_url = portrait_url
+        self._entering = False
         self.enter_btn.label = {
             "lumenie": "Vstoupit do Lumenie",
             "aquion": "Vstoupit do Aquionu",
@@ -2518,6 +2553,19 @@ class FinalEnterView(TutorialView):
             await interaction.response.send_message(
                 "Tahle postava zatím čeká na schválení vstupu do RP od DM.", ephemeral=True)
             return
+        if self._entering:
+            await interaction.response.defer()
+            return
+        self._entering = True
+        try:
+            await interaction.response.defer()
+            await _show_arrival_intro(interaction, self.dest_key, self.portrait_url, deferred=True)
+            with use_slot(uid, self.slot):
+                update_profile(uid, tutorial_world_entered=True)
+        except Exception:
+            self._entering = False
+            raise
+
         # ── Přiřaď roli destinace ──────────────────────────────────────────
         role_id = DEST_ROLE_IDS.get(self.dest_key)
         if role_id:
@@ -2527,25 +2575,6 @@ class FinalEnterView(TutorialView):
                     await interaction.user.add_roles(role)
                 except Exception as e:
                     logger.exception(f"[onboard] Nepodařilo se přidat roli destinace: {e}")
-
-        # ── První stránka — probuzení ──────────────────────────────────────
-        embed = discord.Embed(
-            title="✨ Za prahem",
-            description=(
-                "Překročíš práh a na okamžik tě oslepí světlo.\n\n"
-                "Chvíli ti trvá, než se vzpamatuješ. Podíváš se na své ruce.\n\n"
-                "*Takový… jsem byl vždy?*"
-            ),
-            color=0x2c3e50,
-        )
-        if self.portrait_url:
-            embed.set_thumbnail(url=self.portrait_url)
-        embed.set_footer(text="⭐ Aurionis")
-
-        await _edit_tutorial_panel(interaction,
-            embed=embed,
-            view=ArrivalStreetView(dest_key=self.dest_key, portrait_url=self.portrait_url),
-        )
 
         # ── Auto-přiřazení questů (musí být před hub embedem) ─────────────
         assigned: list[tuple[str, str]] = []
@@ -2561,8 +2590,8 @@ class FinalEnterView(TutorialView):
             quests     = load_quests()
             main_data  = quests.get(MAIN_QUEST)
 
-            if main_data and not _assigned_character(main_data, uid_int, get_active_slot(uid_int)):
-                _remember_slot(main_data, uid_int)
+            if main_data and not _assigned_character(main_data, uid_int, self.slot):
+                _remember_slot(main_data, uid_int, self.slot)
                 save_quests(quests)
                 assigned.append((MAIN_QUEST, main_data.get("xp", "")))
 
@@ -2571,9 +2600,10 @@ class FinalEnterView(TutorialView):
             # quest se stejně ukáže v uvítacím embedu níž v městském chatu.
             quests_cog = interaction.client.get_cog("QuestsCog")
             if quests_cog:
-                result = await quests_cog.assign_destination_quest(
-                    interaction.user, self.dest_key, notify=False
-                )
+                with use_slot(uid_int, self.slot):
+                    result = await quests_cog.assign_destination_quest(
+                        interaction.user, self.dest_key, notify=False
+                    )
                 if result:
                     qname, qdata = result
                     assigned.append((qname, qdata.get("xp", "")))
@@ -2656,6 +2686,26 @@ class FinalEnterView(TutorialView):
 # KROK 12 — Příjezd: Ulice
 # ══════════════════════════════════════════════════════════════════════════════
 
+async def _show_arrival_intro(interaction, dest_key, portrait_url, *, deferred=False):
+    # ── První stránka — probuzení ──────────────────────────────────────
+    embed = discord.Embed(
+        title="✨ Za prahem",
+        description=(
+            "Překročíš práh a na okamžik tě oslepí světlo.\n\n"
+            "Chvíli ti trvá, než se vzpamatuješ. Podíváš se na své ruce.\n\n"
+            "*Takový… jsem byl vždy?*"
+        ),
+        color=0x2c3e50,
+    )
+    if portrait_url:
+        embed.set_thumbnail(url=portrait_url)
+    embed.set_footer(text="⭐ Aurionis")
+
+    await _edit_tutorial_panel(interaction, deferred=deferred,
+        embed=embed,
+        view=ArrivalStreetView(dest_key=dest_key, portrait_url=portrait_url),
+    )
+
 class ArrivalStreetView(TutorialView):
     def __init__(self, dest_key: str, portrait_url: str | None = None):
         super().__init__(timeout=1800)
@@ -2720,6 +2770,8 @@ class FirstStepView(TutorialView):
 
     @discord.ui.button(label="Vykročit", style=discord.ButtonStyle.secondary, emoji="🚶")
     async def first_step(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = interaction.user.id
+        slot = get_active_slot(uid)
         embed = discord.Embed(
             title="✨  Aurionis čeká",
             description=(
@@ -2730,11 +2782,34 @@ class FirstStepView(TutorialView):
         )
         embed.set_footer(text="⭐ Aurionis")
         await _edit_tutorial_art(interaction, embed=embed, image_name=URL_TUTORIAL_END, view=None)
+        with use_slot(uid, slot):
+            update_profile(uid, tutorial_completed=True)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # VAROVÁNÍ — před spuštěním tutoriálu
 # ══════════════════════════════════════════════════════════════════════════════
+
+async def send_tutorial_start(interaction, *, deferred=False, notice=None):
+    embed = discord.Embed(
+        title="✨ Volání Hvězdy",
+        description=(
+            "*Ticho a prázdno.. jsi ve své mysli, nebo putuješ nekonečným vesmírem?*\n\n"
+            "Přemítáš o tom, co je pro tebe realita, a pak tě oslepí jasné světlo.\n\n"
+            "**'Zdravím tě, Vyvolený...'**"
+        ),
+        color=0x233554,
+    )
+    poster = discord.Embed()
+    poster_file = _attach(poster, URL_PLAKAT_HVEZDA)
+    send = interaction.followup.send if deferred else interaction.response.send_message
+    await send(
+        content=notice,
+        embeds=[poster, embed] if poster_file else [embed],
+        view=TutorialPartOneView(interaction.user.id),
+        ephemeral=True,
+        **({"file": poster_file} if poster_file else {}),
+    )
 
 class TutorialWarningView(TutorialView):
     """Statický embed v tutoriálovém kanálu — flow pokračuje jako ephemeral."""
@@ -2744,23 +2819,7 @@ class TutorialWarningView(TutorialView):
 
     @discord.ui.button(label="Spustit tutoriál", style=discord.ButtonStyle.success, emoji="✨", row=0, custom_id="onboard:start")
     async def start_tutorial(self, interaction: discord.Interaction, button: discord.ui.Button):
-        embed = discord.Embed(
-            title="✨ Volání Hvězdy",
-            description=(
-                "*Ticho a prázdno.. jsi ve své mysli, nebo putuješ nekonečným vesmírem?*\n\n"
-                "Přemítáš o tom, co je pro tebe realita, a pak tě oslepí jasné světlo.\n\n"
-                "**'Zdravím tě, Vyvolený...'**"
-            ),
-            color=0x233554,
-        )
-        poster = discord.Embed()
-        poster_file = _attach(poster, URL_PLAKAT_HVEZDA)
-        await interaction.response.send_message(
-            embeds=[poster, embed] if poster_file else [embed],
-            view=TutorialPartOneView(interaction.user.id),
-            ephemeral=True,
-            **({"file": poster_file} if poster_file else {}),
-        )
+        await send_tutorial_start(interaction)
 
     @discord.ui.button(label="Převést postavu", style=discord.ButtonStyle.secondary, emoji="📜", row=0, custom_id="onboard:has_char")
     async def has_character(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2806,8 +2865,9 @@ class Onboarding(commands.Cog):
             logger.exception("[onboard] validace loadoutů selhala")
 
     @app_commands.command(name="setup-tutorial", description="Spusť úvodní tutorial Aurionisu")
-    @admin_only()
+    @local_admin()
     async def setup_tutorial(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
         embed = discord.Embed(
             title="Vítej v Aurionisu",
             description=(
@@ -2822,8 +2882,6 @@ class Onboarding(commands.Cog):
         poster_file = _attach(poster, URL_PLAKAT_HVEZDA)
         embeds = [poster, embed] if poster_file else [embed]
 
-        await interaction.response.send_message("✅ Brána do Actu II byla vztyčena.", ephemeral=True)
-
         tutorial_channel = interaction.guild.get_channel(TUTORIAL_CHANNEL_ID)
         if tutorial_channel is None:
             tutorial_channel = await interaction.guild.fetch_channel(TUTORIAL_CHANNEL_ID)
@@ -2836,25 +2894,27 @@ class Onboarding(commands.Cog):
         except Exception:
             logger.exception('[onboard] potlačená chyba')
 
+        previous_link = None
         if msg_id:
             try:
                 old_msg = await tutorial_channel.fetch_message(msg_id)
-                await old_msg.edit(embeds=embeds, view=TutorialWarningView(),
-                                   attachments=[poster_file] if poster_file else [])
-                return
-            except Exception:
-                logger.exception('[onboard] potlačená chyba')
-
-                if poster_file is not None:
-                    poster_file.close()
-                    poster_file = _img(URL_PLAKAT_HVEZDA)
+            except discord.NotFound:
+                pass
+            else:
+                if old_msg.author.id == interaction.client.user.id:
+                    await old_msg.edit(embeds=embeds, view=TutorialWarningView(),
+                                       attachments=[poster_file] if poster_file else [])
+                    await interaction.followup.send("✅ Úvodní panel byl aktualizován.", ephemeral=True)
+                    return
+                previous_link = old_msg.jump_url
         new_msg = await tutorial_channel.send(
             embeds=embeds if poster_file else [embed], view=TutorialWarningView(),
             **({"file": poster_file} if poster_file else {}))
-        try:
-            save_json(TUTORIAL_MSG_FILE, {"message_id": new_msg.id})
-        except Exception:
-            logger.exception('[onboard] potlačená chyba')
+        save_json(TUTORIAL_MSG_FILE, {"message_id": new_msg.id})
+        notice = f"✅ [Úvodní panel byl zveřejněn]({new_msg.jump_url})."
+        if previous_link:
+            notice += f" [Starý panel]({previous_link}) patří jiné aplikaci. Odeber ho z kanálu."
+        await interaction.followup.send(notice, ephemeral=True)
 
     @app_commands.command(name="admin-class-give", description="[ADMIN] Přidělí hráči startovní vybavení třídy")
     @admin_only()
