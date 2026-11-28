@@ -455,6 +455,7 @@ class InventoryPaginatorView(discord.ui.View):
 
 
 COLLECTIONS = {
+    "draci": {"color": 0xA83C29, "emoji": "🐉", "name": "Draci", "description": "Draci Aurionisu."},
     "coven_of_death": {"color": 0x71368A, "emoji": "💀", "name": "Kult smrti", "description": "Slouží jejich paní Noxarath"},
     "friends": {"color": 0x2ECC71, "emoji": "🤝", "name": "Přátelé", "description": "Ti jenž potkáme na cestách"},
     "unworthy": {"color": 0x2C2F33, "emoji": "💀", "description": "Nevolaní — padlí a zapomenutí"},
@@ -672,6 +673,22 @@ def ensure_cards_data():
     seeds_by_id = {seed["id"]: seed for seed in SEED_CARDS}
     custom_cards = [card for card in cards if card.get("id") not in seeds_by_id]
     updated_cards = SEED_CARDS + custom_cards
+    additions = [
+        {
+            "name": "Lovec Vyvolených",
+            "description": "Pod zlatou hvězdou se skrývá tvář, kterou jeho kořist nikdy nespatří.",
+            "image": "lovec_vyvolenych.png",
+        },
+        {
+            "name": "Vermarion",
+            "description": "Drak na němž jezdí Alice Aurelion.",
+            "image": "vermarion.png",
+            "collection": "draci",
+        },
+    ]
+    for template in additions:
+        if not any(card.get("image") == template["image"] for card in updated_cards):
+            updated_cards.append({"id": max(card["id"] for card in updated_cards) + 1, **template})
     if updated_cards != cards:
         save_json(CARDS_DATA, updated_cards)
 
@@ -1028,6 +1045,7 @@ class Cards(commands.Cog):
     )
     @app_commands.choices(collection=[
         app_commands.Choice(name="💀 Coven of Death — Kult smrti", value="coven_of_death"),
+        app_commands.Choice(name="🐉 Draci", value="draci"),
         app_commands.Choice(name="🤝 Friends — Přátelé", value="friends"),
         app_commands.Choice(name="Unworthy — Nevolaní",         value="unworthy"),
         app_commands.Choice(name="Worthy — Hrdinové Aurionisu", value="worthy"),
@@ -1712,6 +1730,7 @@ class Cards(commands.Cog):
     @app_commands.describe(collection="Sada (volitelné) — zobrazí detail kolekce")
     @app_commands.choices(collection=[
         app_commands.Choice(name="💀 Coven of Death — Kult smrti", value="coven_of_death"),
+        app_commands.Choice(name="🐉 Draci", value="draci"),
         app_commands.Choice(name="🤝 Friends — Přátelé", value="friends"),
         app_commands.Choice(name="Unworthy — Nevolaní",         value="unworthy"),
         app_commands.Choice(name="Worthy — Hrdinové Aurionisu", value="worthy"),
@@ -1804,6 +1823,7 @@ class Cards(commands.Cog):
     )
     @app_commands.choices(collection=[
         app_commands.Choice(name="💀 Coven of Death — Kult smrti", value="coven_of_death"),
+        app_commands.Choice(name="🐉 Draci", value="draci"),
         app_commands.Choice(name="🤝 Friends — Přátelé", value="friends"),
         app_commands.Choice(name="Unworthy — Nevolaní",             value="unworthy"),
         app_commands.Choice(name="Worthy — Hrdinové Aurionisu",     value="worthy"),
