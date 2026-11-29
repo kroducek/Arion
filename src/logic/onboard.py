@@ -7,6 +7,8 @@ import os
 import json
 import functools
 from contextvars import ContextVar
+from collections.abc import Callable
+from dataclasses import dataclass
 import logging
 from urllib.parse import unquote, urlsplit
 from src.logic.stats import init_stats, STAT_LABELS
@@ -75,8 +77,16 @@ async def _edit_tutorial_panel(interaction, *, deferred=False, **kwargs):
                 kwargs.pop("embed", None)
                 kwargs["embeds"] = [poster, *panels]
                 kwargs["attachments"] = [attachment]
+    if not deferred and any(isinstance(file, discord.File) for file in kwargs.get("attachments", ())):
+        # Discord musí kliknutí potvrdit dřív, než začne nahrávání plakátu.
+        await interaction.response.defer()
+        deferred = True
     editor = interaction.edit_original_response if deferred else interaction.response.edit_message
-    return await editor(**kwargs)
+    result = await editor(**kwargs)
+    source = interaction.extras.get("tutorial_view")
+    if source is not None and source is not kwargs.get("view"):
+        source.stop()
+    return result
 
 
 async def _edit_tutorial_art(interaction, *, embed, image_name, view):
@@ -271,12 +281,16 @@ async def check_tutorial_identity(interaction, identity):
 
 
 class TutorialModal(discord.ui.Modal):
-    def __init__(self, **kwargs):
+    def __init__(self, *, source_view, **kwargs):
         super().__init__(**kwargs)
+        self.source_view = source_view
         self.identity = _tutorial_character.get()
 
     async def interaction_check(self, interaction):
         return await check_tutorial_identity(interaction, self.identity)
+
+    async def on_submit(self, interaction):
+        await self.source_view.run_action(interaction, self.submit)
 
 
 class TutorialView(discord.ui.View):
@@ -284,6 +298,35 @@ class TutorialView(discord.ui.View):
     def __init__(self, *, identity=None, **kwargs):
         super().__init__(**kwargs)
         self.identity = identity if identity is not None else _tutorial_character.get()
+        self._busy = False
+        # The persistent public launcher is shared by all players.
+        if self.timeout is not None:
+            for item in self.children:
+                self._guard_item(item)
+
+    def add_item(self, item):
+        super().add_item(item)
+        self._guard_item(item)
+        return self
+
+    def _guard_item(self, item):
+        callback = item.callback
+
+        async def guarded(interaction):
+            await self.run_action(interaction, callback)
+
+        item.callback = guarded
+
+    async def run_action(self, interaction, callback):
+        if self._busy or self.is_finished():
+            await interaction.response.defer()
+            return
+        self._busy = True
+        interaction.extras["tutorial_view"] = self
+        try:
+            await callback(interaction)
+        finally:
+            self._busy = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         self.message = interaction.message
@@ -355,6 +398,14 @@ class DialogChoiceView(TutorialView):
 class TutorialPartOneView(TutorialView):
     def __init__(self, uid):
         super().__init__(timeout=1800, identity=tutorial_identity(uid))
+        profile = load_json(DATA_FILE, default={}).get(pkey(uid), {})
+        if not self._can_resume(profile):
+            self.remove_item(self.resume)
+
+    @staticmethod
+    def _can_resume(profile):
+        return (not profile.get("tutorial_completed") and profile.get("loadout_selected")
+                and profile.get("destination") in DESTINATIONS)
 
     @discord.ui.button(label="Naslouchat hlasu", style=discord.ButtonStyle.primary, emoji="✨")
     async def listen(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -364,15 +415,6 @@ class TutorialPartOneView(TutorialView):
         if profile.get("tutorial_completed"):
             return await interaction.response.send_message(
                 "Tahle postava už tutoriál dokončila.", ephemeral=True)
-        destination = profile.get("destination")
-        if profile.get("loadout_selected") and destination in DESTINATIONS:
-            portrait = profile.get("portrait_url")
-            if profile.get("tutorial_world_entered"):
-                await _show_arrival_intro(interaction, destination, portrait)
-            else:
-                await _show_arion_farewell(interaction, destination, portrait)
-            return
-
         embed = discord.Embed(
             title="🌌 Aurionis: Act II",
             description=(
@@ -387,6 +429,19 @@ class TutorialPartOneView(TutorialView):
             color=0x233554,
         )
         await _edit_tutorial_panel(interaction, embed=embed, view=ActSelectionView(), attachments=[])
+
+    @discord.ui.button(label="Navázat na uložený postup", style=discord.ButtonStyle.secondary, emoji="↪️")
+    async def resume(self, interaction: discord.Interaction, button: discord.ui.Button):
+        profile = load_json(DATA_FILE, default={}).get(pkey(interaction.user.id), {})
+        if not self._can_resume(profile):
+            await interaction.response.send_message("Tady už není na co navázat.", ephemeral=True)
+            return
+        destination = profile["destination"]
+        portrait = profile.get("portrait_url")
+        if profile.get("tutorial_world_entered"):
+            await _show_arrival_intro(interaction, destination, portrait)
+        else:
+            await _show_arion_farewell(interaction, destination, portrait)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -580,6 +635,17 @@ async def _show_first_contact(interaction: discord.Interaction, dest_key: str):
     )
 
 
+@dataclass
+class _PendingTutorialRoll:
+    source: discord.Interaction
+    check: str
+    optional: bool
+    outcome: Callable
+    poster: str
+    player_roll: int | None = None
+    resolving: bool = False
+
+
 _pending_tutorial_rolls = {}
 
 
@@ -613,13 +679,13 @@ async def _start_encounter(interaction: discord.Interaction, dest_key: str, *, a
 
 
 def _wait_for_tutorial_roll(interaction, *, check, outcome, poster, optional=False):
-    uid = interaction.user.id
-    pending = (interaction, tutorial_identity(uid), check, optional, outcome, poster)
-    _pending_tutorial_rolls[uid] = pending
+    identity = _tutorial_character.get() or tutorial_identity(interaction.user.id)
+    pending = _PendingTutorialRoll(interaction, check, optional, outcome, poster)
+    _pending_tutorial_rolls[identity] = pending
 
     def expire():
-        if _pending_tutorial_rolls.get(uid) is pending:
-            _pending_tutorial_rolls.pop(uid, None)
+        if _pending_tutorial_rolls.get(identity) is pending:
+            del _pending_tutorial_rolls[identity]
 
     asyncio.get_running_loop().call_later(30 * 60, expire)
 
@@ -627,36 +693,53 @@ def _wait_for_tutorial_roll(interaction, *, check, outcome, poster, optional=Fal
 async def route_tutorial_roll(interaction, hod: str, attrs: list[str]) -> bool:
     from src.logic.dice import roll_expr
 
-    uid = interaction.user.id
-    pending = _pending_tutorial_rolls.get(uid)
-    if pending is None or hod.lower().replace(" ", "") != "1d20":
+    if not _pending_tutorial_rolls or hod.lower().replace(" ", "") != "1d20":
         return False
-    source, identity, check, optional, outcome, poster_name = pending
-    if (attrs != [check] and not (optional and not attrs)) or source.channel_id != interaction.channel_id:
+    identity = tutorial_identity(interaction.user.id)
+    pending = _pending_tutorial_rolls.get(identity)
+    if pending is None or pending.source.channel_id != interaction.channel_id:
         return False
-    if identity != tutorial_identity(uid):
+    if attrs != [pending.check] and not (pending.optional and not attrs):
         return False
-    _pending_tutorial_rolls.pop(uid)
-    await interaction.response.defer(ephemeral=True)
-    player_roll = roll_expr("1d20").total
-    success = player_roll >= 10
-    token = _tutorial_character.set(identity)
+    if pending.resolving:
+        await interaction.response.send_message("Tvůj hod se právě vyhodnocuje.", ephemeral=True)
+        return True
+
+    pending.resolving = True
+    edited_source = False
     try:
-        embed, view = outcome(player_roll, success, identity)
+        await interaction.response.defer(ephemeral=True)
+        if pending.player_roll is None:
+            pending.player_roll = roll_expr("1d20").total
+        token = _tutorial_character.set(identity)
+        try:
+            embed, view = pending.outcome(pending.player_roll, pending.player_roll >= 10, identity)
+        finally:
+            _tutorial_character.reset(token)
+        try:
+            await _edit_tutorial_panel(pending.source, deferred=True, embed=embed, view=view)
+            edited_source = True
+        except discord.HTTPException:
+            poster = discord.Embed()
+            poster_file = _attach(poster, pending.poster)
+            try:
+                await interaction.edit_original_response(
+                    embeds=[poster, embed] if poster_file else [embed], view=view,
+                    attachments=[poster_file] if poster_file else [],
+                )
+            except discord.HTTPException:
+                await interaction.followup.send(
+                    "Výsledek se nepodařilo zobrazit. Zadej stejný příkaz znovu a zobrazí se původní hod.",
+                    ephemeral=True,
+                )
+                return True
+        if _pending_tutorial_rolls.get(identity) is pending:
+            del _pending_tutorial_rolls[identity]
     finally:
-        _tutorial_character.reset(token)
-    try:
-        await _edit_tutorial_panel(source, deferred=True, embed=embed, view=view)
-    except discord.HTTPException:
-        poster = discord.Embed()
-        poster_file = _attach(poster, poster_name)
-        await interaction.followup.send(
-            embeds=[poster, embed] if poster_file else [embed], view=view, ephemeral=True,
-            **({"file": poster_file} if poster_file else {}),
-        )
-    else:
+        pending.resolving = False
+    if edited_source:
         await interaction.edit_original_response(
-            content=f"Hod **{player_roll}** (hranice **10**). Pokračuj v panelu tutoriálu.")
+            content=f"Hod **{pending.player_roll}** (hranice **10**). Pokračuj v panelu tutoriálu.")
     return True
 
 
@@ -2787,6 +2870,8 @@ class FirstStepView(TutorialView):
 # ══════════════════════════════════════════════════════════════════════════════
 
 async def send_tutorial_start(interaction, *, deferred=False, notice=None):
+    if not deferred:
+        await interaction.response.defer(ephemeral=True, thinking=True)
     embed = discord.Embed(
         title="✨ Volání Hvězdy",
         description=(
@@ -2798,14 +2883,14 @@ async def send_tutorial_start(interaction, *, deferred=False, notice=None):
     )
     poster = discord.Embed()
     poster_file = _attach(poster, URL_PLAKAT_HVEZDA)
-    send = interaction.followup.send if deferred else interaction.response.send_message
-    await send(
+    view = TutorialPartOneView(interaction.user.id)
+    await interaction.edit_original_response(
         content=notice,
         embeds=[poster, embed] if poster_file else [embed],
-        view=TutorialPartOneView(interaction.user.id),
-        ephemeral=True,
-        **({"file": poster_file} if poster_file else {}),
+        view=view,
+        attachments=[poster_file] if poster_file else [],
     )
+    _pending_tutorial_rolls.pop(view.identity, None)
 
 class TutorialWarningView(TutorialView):
     """Statický embed v tutoriálovém kanálu — flow pokračuje jako ephemeral."""
