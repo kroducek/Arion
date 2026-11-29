@@ -825,7 +825,11 @@ class GuildEntranceView(TutorialView):
     async def reply_arion(self, interaction: discord.Interaction, button: discord.ui.Button):
         char = get_char(interaction.user.id, get_active_slot(interaction.user.id))
         await interaction.response.send_modal(
-            NameRegistrationModal(dest_key=self.dest_key, existing_name=(char or {}).get("name")),
+            NameRegistrationModal(
+                dest_key=self.dest_key,
+                existing_name=(char or {}).get("name"),
+                source_view=self,
+            ),
         )
 
 
@@ -841,13 +845,13 @@ class NameRegistrationModal(TutorialModal, title="Jak se jmenuješ?"):
         max_length=32,
     )
 
-    def __init__(self, dest_key: str, existing_name: str | None = None):
-        super().__init__()
+    def __init__(self, dest_key: str, existing_name: str | None = None, *, source_view):
+        super().__init__(source_view=source_view)
         self.dest_key = dest_key
         if existing_name:
             self.char_name.default = existing_name
 
-    async def on_submit(self, interaction: discord.Interaction):
+    async def submit(self, interaction: discord.Interaction):
         new_name = self.char_name.value.strip()
         if not new_name:
             await interaction.response.send_message("Zadej jméno postavy.", ephemeral=True)
@@ -1141,7 +1145,11 @@ class MotivationView(TutorialView):
     @discord.ui.button(label="Odpovědět Arion", style=discord.ButtonStyle.primary, emoji="✍️")
     async def reply_motivation(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(
-            MotivationModal(dest_key=self.dest_key, portrait_url=self.portrait_url),
+            MotivationModal(
+                dest_key=self.dest_key,
+                portrait_url=self.portrait_url,
+                source_view=self,
+            ),
         )
 
 
@@ -1154,12 +1162,12 @@ class MotivationModal(TutorialModal, title="Tvá motivace"):
         max_length=200,
     )
 
-    def __init__(self, dest_key: str, portrait_url: str | None = None):
-        super().__init__()
+    def __init__(self, dest_key: str, portrait_url: str | None = None, *, source_view):
+        super().__init__(source_view=source_view)
         self.dest_key    = dest_key
         self.portrait_url = portrait_url
 
-    async def on_submit(self, interaction: discord.Interaction):
+    async def submit(self, interaction: discord.Interaction):
         update_profile(interaction.user.id, motivation=self.motivation.value)
         await _show_guild_card(
             interaction,
@@ -1316,7 +1324,9 @@ class PortraitView(TutorialView):
 
     @discord.ui.button(label="Přidat portrét", style=discord.ButtonStyle.primary, emoji="🖼️")
     async def upload_portrait(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(PortraitModal(dest_key=self.dest_key))
+        await interaction.response.send_modal(
+            PortraitModal(dest_key=self.dest_key, source_view=self),
+        )
 
     @discord.ui.button(label="Přeskočit", style=discord.ButtonStyle.secondary, emoji="🙅")
     async def skip_portrait(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1330,11 +1340,11 @@ class PortraitModal(TutorialModal, title="Portrét postavy"):
         required=True,
     )
 
-    def __init__(self, dest_key: str):
-        super().__init__()
+    def __init__(self, dest_key: str, *, source_view):
+        super().__init__(source_view=source_view)
         self.dest_key = dest_key
 
-    async def on_submit(self, interaction: discord.Interaction):
+    async def submit(self, interaction: discord.Interaction):
         portrait_url = self.url.value.strip()
         try:
             parsed = urlsplit(portrait_url)

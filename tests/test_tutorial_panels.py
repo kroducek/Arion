@@ -110,6 +110,42 @@ class TutorialPanelTests(unittest.IsolatedAsyncioTestCase):
                 await self.click(view, resume)
                 self.assertIsInstance(self.edit.await_args.kwargs["view"], expected_view)
 
+    async def test_tutorial_modals_submit_through_their_source_view(self):
+        cases = (
+            (onboard.NameRegistrationModal, onboard.GuildEntranceView("aquion"),
+             {"dest_key": "aquion"}),
+            (onboard.MotivationModal, onboard.MotivationView("aquion"),
+             {"dest_key": "aquion"}),
+            (onboard.PortraitModal, onboard.PortraitView("aquion"),
+             {"dest_key": "aquion"}),
+        )
+        interaction = SimpleNamespace()
+        for modal_type, source_view, kwargs in cases:
+            with self.subTest(modal=modal_type.__name__):
+                modal = modal_type(**kwargs, source_view=source_view)
+                run_action = AsyncMock()
+                source_view.run_action = run_action
+
+                await modal.on_submit(interaction)
+
+                run_action.assert_awaited_once_with(interaction, modal.submit)
+
+    async def test_guild_entrance_passes_its_view_to_name_modal(self):
+        view = onboard.GuildEntranceView("aquion")
+        response = SimpleNamespace(send_modal=AsyncMock(), defer=AsyncMock())
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=123),
+            extras={},
+            response=response,
+        )
+        with patch.object(onboard, "get_active_slot", return_value="1"), \
+                patch.object(onboard, "get_char", return_value={"name": "Ada"}):
+            await view.children[0].callback(interaction)
+
+        modal = response.send_modal.await_args.args[0]
+        self.assertIs(modal.source_view, view)
+        self.assertEqual(modal.char_name.default, "Ada")
+
     def open_saved_character(self, entered_world):
         identity = (123, "1", "character-id")
         profile = {
